@@ -1,0 +1,54 @@
+name: ingest cameras
+
+# Populates and inspects the catalogue by calling the deployed Worker's admin
+# routes, so fetching and licence verification both happen from Cloudflare's
+# network rather than from a build machine. Run from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do"
+        type: choice
+        options: [status, refresh, youtube, probe]
+        default: status
+      searches:
+        description: "youtube: discovery searches, 100 quota units each (max 20)"
+        default: "20"
+      urls:
+        description: "probe: comma-separated URLs to test from Cloudflare's network"
+        default: ""
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    env:
+      BASE: ${{ secrets.SITE_URL }}
+      TOKEN: ${{ secrets.ADMIN_TOKEN }}
+      ACTION: ${{ inputs.action }}
+      SEARCHES: ${{ inputs.searches }}
+      URLS: ${{ inputs.urls }}
+    steps:
+      - name: Call the Worker
+        run: |
+          set -euo pipefail
+          AUTH="Authorization: Bearer ${TOKEN}"
+          case "$ACTION" in
+            status)
+              curl -fsS -H "$AUTH" "$BASE/api/admin/status" -o /tmp/out.json ;;
+            refresh)
+              curl -fsS -X POST -H "$AUTH" -H "Origin: $BASE" "$BASE/api/admin/refresh" -o /tmp/out.json ;;
+            youtube)
+              curl -fsS --max-time 600 -X POST -H "$AUTH" -H "Origin: $BASE" \
+                "$BASE/api/admin/ingest/youtube?searches=${SEARCHES}" -o /tmp/out.json ;;
+            probe)
+              python3 -c "import json,os;print(json.dumps({'urls':[u.strip() for u in os.environ['URLS'].split(',') if u.strip()]}))" > /tmp/body.json
+              curl -fsS --max-time 300 -X POST -H "$AUTH" -H "Origin: $BASE" \
+                -H "content-type: application/json" --data @/tmp/body.json \
+                "$BASE/api/admin/probe" -o /tmp/out.json ;;
+          esac
+          echo "## $ACTION" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          python3 -m json.tool /tmp/out.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || cat /tmp/out.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "----- result -----"
+          python3 -m json.tool /tmp/out.json || cat /tmp/out.json

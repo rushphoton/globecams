@@ -1,0 +1,30 @@
+{
+  "name": "globecams",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n web,api -c cyan,magenta \"vite\" \"wrangler dev\"",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:local": "wrangler d1 execute globecams --local --file=db/schema.sql",
+    "db:remote": "wrangler d1 execute globecams --remote --file=db/schema.sql",
+    "seed:local": "node db/seed/load.mjs --local",
+    "seed:remote": "node db/seed/load.mjs --remote",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^4.6.14",
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "@preact/preset-vite": "^2.9.3",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8",
+    "wrangler": "^3.99.0"
+  }
+}

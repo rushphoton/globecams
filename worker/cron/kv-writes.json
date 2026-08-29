@@ -1,0 +1,7 @@
+{
+  "_comment": "KV writes performed per run of each cron. The Workers Free plan allows 1,000 KV writes/day. scripts/ci-guard.mjs multiplies these by the cadence in wrangler.toml and fails the build if the total exceeds the ceiling. If you add a KV put to a job, bump its number here.",
+  "*/5 * * * *": 1,
+  "*/15 * * * *": 1,
+  "7 * * * *": 2,
+  "* * * * *": 0
+}

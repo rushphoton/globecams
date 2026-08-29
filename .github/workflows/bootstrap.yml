@@ -1,0 +1,102 @@
+name: bootstrap cloudflare
+
+# Run once, by hand, from the Actions tab. Creates the D1 database, the KV
+# namespace and the R2 bucket, writes their ids into wrangler.toml, commits
+# that, applies the schema, and deploys. Safe to re-run: every step checks
+# before it creates.
+on:
+  workflow_dispatch:
+    inputs:
+      seed_demo:
+        description: "Also load the 16 demo cameras (they stay hidden from the public snapshot)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+
+      - name: Create D1, KV and R2, and record their ids
+        run: node scripts/bootstrap.mjs
+
+      - name: Commit the resource ids
+        run: |
+          if git diff --quiet wrangler.toml; then
+            echo "wrangler.toml unchanged"
+          else
+            git config user.name  "globecams-bot"
+            git config user.email "bot@users.noreply.github.com"
+            git add wrangler.toml
+            git commit -m "bootstrap: record Cloudflare resource ids"
+            git push
+          fi
+
+      - name: Apply the schema
+        run: npx wrangler d1 execute globecams --remote --file=db/schema.sql
+
+      - name: Load the demo catalogue
+        if: ${{ inputs.seed_demo }}
+        run: node db/seed/load.mjs --remote
+
+      - name: Store the secrets the Worker needs
+        run: |
+          set -e
+          printf '%s' "${{ secrets.ADMIN_TOKEN }}" | npx wrangler secret put ADMIN_TOKEN
+          if [ -n "${{ secrets.YOUTUBE_API_KEY }}" ]; then
+            printf '%s' "${{ secrets.YOUTUBE_API_KEY }}" | npx wrangler secret put YOUTUBE_API_KEY
+          else
+            echo "no YOUTUBE_API_KEY secret yet - tier A ingestion will be skipped"
+          fi
+          if [ -n "${{ secrets.ADMIN_EMAIL }}" ]; then
+            printf '%s' "${{ secrets.ADMIN_EMAIL }}" | npx wrangler secret put ADMIN_EMAIL
+          fi
+
+      - run: npm run build
+      - name: Deploy
+        run: npx wrangler deploy
+
+      - name: Report the live URL
+        run: |
+          set +e
+          SUB=$(npx wrangler subdomain get 2>/dev/null | grep -oE '[a-z0-9-]+\.workers\.dev' | head -1)
+          if [ -z "$SUB" ]; then
+            URL=$(npx wrangler deploy --dry-run 2>/dev/null | grep -oE 'https://[a-z0-9.-]*workers\.dev' | head -1)
+          else
+            URL="https://globecams.$SUB"
+          fi
+          {
+            echo "## GlobeCams is deployed"
+            echo ""
+            echo "**Live URL:** ${URL:-check the Workers overview in the Cloudflare dashboard}"
+            echo ""
+            echo "Next: add that URL as the repository secret \`SITE_URL\`, then run the"
+            echo "**ingest cameras** workflow to populate the catalogue."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "SITE_URL=${URL}"
+
+      - name: Verify the deployment actually answers
+        run: |
+          set +e
+          SUB=$(npx wrangler subdomain get 2>/dev/null | grep -oE '[a-z0-9-]+\.workers\.dev' | head -1)
+          URL="https://globecams.$SUB"
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /tmp/body -w '%{http_code}' "$URL/api/snapshot")
+            echo "attempt $i: $URL/api/snapshot -> $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 10
+          done
+          echo '### Smoke test' >> "$GITHUB_STEP_SUMMARY"
+          echo "\`GET $URL/api/snapshot\` returned **$CODE**" >> "$GITHUB_STEP_SUMMARY"
+          head -c 400 /tmp/body >> "$GITHUB_STEP_SUMMARY"
+          [ "$CODE" = "200" ] || exit 1

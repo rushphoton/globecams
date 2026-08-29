@@ -1,0 +1,46 @@
+name: check and deploy
+
+on:
+  push: { branches: [main] }
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Guards (hibernation, privacy, licensing, KV budget, demo catalogue)
+        run: node scripts/ci-guard.mjs
+      - name: Schema applies cleanly
+        run: |
+          python3 - <<'PY'
+          import sqlite3; sqlite3.connect(':memory:').executescript(open('db/schema.sql').read())
+          print('schema OK')
+          PY
+      - name: Build
+        run: npm run build
+
+  deploy:
+    needs: check
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      # Deploy only ever happens here. Never `wrangler deploy` from a laptop:
+      # it is the fastest way to lose reproducibility and the slowest to debug
+      # from a network where the Cloudflare dashboard may not load.
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
